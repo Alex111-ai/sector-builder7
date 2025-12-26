@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Сектори покриття — Mobile Fix</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    
+    body { 
+      margin:0; 
+      font-family:'Poppins',sans-serif; 
+      background:#f0f2f5; 
+      color:#333; 
+      height: 100dvh; 
+      overflow: hidden; 
+    }
+
+    /* MAP */
+    #map { position:fixed; inset:0; z-index:0; touch-action: none; }
+
+    /* UI overlay - pointer-events:none allows clicking the map "through" the empty space */
+    #ui { 
+      position:fixed; 
+      inset:0; 
+      z-index:9999; 
+      pointer-events:none; 
+    }
+
+    /* Allow interaction only for UI elements */
+    .panel, .sheet, .fab, .tab, button, input, #editModal .modal-content { 
+      pointer-events: auto; 
+    }
+
+    h3 { font-size:20px; margin:0 0 12px; font-weight:600; color:#007bff; text-align:center; }
+    label { display:block; margin-top:10px; font-size:13px; font-weight:500; }
+    
+    input[type="text"], input[type="number"], input[type="color"] {
+      width:100%; padding:12px; border:1px solid #ddd; border-radius:12px;
+      background:#f9f9f9; font-size:16px; /* 16px prevents auto-zoom on iOS */
+      margin-top:6px;
+    }
+
+    button {
+      width:100%; padding:12px; margin-top:10px; border:none; border-radius:12px;
+      background:linear-gradient(135deg,#007bff,#0056b3); color:#fff;
+      font-size:14px; font-weight:600; cursor:pointer;
+      touch-action: manipulation;
+    }
+
+    .panel {
+      position:absolute; top:20px;
+      background:#fff; padding:18px; border-radius:20px;
+      box-shadow:0 20px 40px rgba(0,0,0,0.1);
+      max-height:90dvh; overflow:auto; width:330px;
+      -webkit-overflow-scrolling: touch;
+    }
+    #controls { left:20px; }
+    #analytics { right:370px; }
+    #sectorList { right:20px; }
+
+    /* Mobile Sheet */
+    .sheet {
+      position:absolute; left:0; right:0; bottom:0;
+      background:#fff;
+      border-top-left-radius:22px; border-top-right-radius:22px;
+      box-shadow:0 -10px 30px rgba(0,0,0,.1);
+      transform: translate3d(0, 105%, 0);
+      -webkit-transform: translate3d(0, 105%, 0);
+      transition: transform .3s cubic-bezier(0.4, 0, 0.2, 1);
+      max-height: 85dvh;
+      display:flex; flex-direction:column;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    .sheet.open { transform: translate3d(0, 0, 0); }
+
+    .fab {
+      position:absolute; left:16px; top:16px;
+      width:52px; height:52px; border-radius:16px;
+      display:none; align-items:center; justify-content:center;
+      background:#007bff; color:#fff; font-size:24px;
+      box-shadow:0 4px 12px rgba(0,0,0,0.15);
+    }
+
+    .backdrop {
+      position:fixed; inset:0; background:rgba(0,0,0,.4);
+      opacity:0; pointer-events:none; transition: opacity .3s;
+    }
+    .backdrop.open { opacity:1; pointer-events:auto; }
+
+    .pane { padding:0 16px 20px; overflow-y:auto; -webkit-overflow-scrolling: touch; flex:1; }
+    .pane.hidden { display:none; }
+
+    @media (max-width: 980px) {
+      .panel { display:none; }
+      .fab { display:flex; }
+    }
+
+    #editModal {
+      display:none; position:fixed; inset:0;
+      background:rgba(0,0,0,.6); justify-content:center; align-items:center;
+      z-index: 100000; padding:20px;
+    }
+    .modal-content { background:#fff; padding:20px; border-radius:20px; width:100%; max-width:360px; }
+  </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="ui">
+  <div id="controls" class="panel">
+    <h3>Додати сектор</h3>
+    <label>Адреса</label>
+    <input type="text" id="address" placeholder="Київ, Хрещатик 1">
+    <div style="display:flex; gap:8px;">
+      <div style="flex:1;"><label>Азимут</label><input type="number" id="azimuth" value="0"></div>
+      <div style="flex:1;"><label>Кут</label><input type="number" id="angle" value="120"></div>
+    </div>
+    <label>Радіус (м)</label><input type="number" id="radius" value="700">
+    <label>Колір</label><input type="color" id="color" value="#007bff">
+    <div style="display:flex; gap:8px;">
+      <div style="flex:1;"><label>LAC</label><input type="text" id="lac" placeholder="12345"></div>
+      <div style="flex:1;"><label>SID</label><input type="text" id="sid" placeholder="678"></div>
+    </div>
+    <label>Сектор №</label><input type="text" id="sectorNum" placeholder="1">
+    <button id="btnAdd">Додати сектор</button>
+    <button id="btnClear" style="background:#6c757d;">Очистити все</button>
+    <div style="display:flex; gap:8px;">
+      <button id="btnExportCSV">CSV</button>
+      <button id="btnExportGeoJSON">GeoJSON</button>
+    </div>
+    <button id="btnLoad" style="background:#28a745;">Завантажити</button>
+    <div id="geoStatusText" style="text-align:center; margin-top:10px; font-size:12px;">геокодер готовий</div>
+  </div>
+
+  <div id="analytics" class="panel">
+    <h3>Аналітика та Перевірка</h3>
+    <label>Пошук/Фільтр</label>
+    <input type="text" id="filter" placeholder="LAC, SID, Адреса...">
+    <label>Перевірити точку (адресу)</label>
+    <input type="text" id="checkAddress" placeholder="Введіть адресу">
+    <button id="btnCheckAddress">Перевірити</button>
+    <div id="checkResult" style="margin-top:15px;"></div>
+    <div id="stats" style="margin-top:15px; border-top:1px solid #eee; padding-top:10px;"></div>
+  </div>
+
+  <div id="sectorList" class="panel">
+    <h3>Список секторів</h3>
+    <div id="list"></div>
+  </div>
+
+  <div id="btnOpen" class="fab">☰</div>
+  <div id="backdrop" class="backdrop"></div>
+  <div id="sheet" class="sheet">
+    <div style="width:40px; height:4px; background:#ddd; border-radius:2px; margin:12px auto;"></div>
+    <div style="display:flex; gap:8px; padding:0 16px 12px;">
+      <button class="tab active" data-tab="add">Додати</button>
+      <button class="tab" data-tab="check">Аналіз</button>
+      <button class="tab" data-tab="list">Сектори</button>
+    </div>
+    <div id="pane-add" class="pane"></div>
+    <div id="pane-check" class="pane hidden"></div>
+    <div id="pane-list" class="pane hidden"></div>
+  </div>
+</div>
+
+<div id="editModal">
+  <div class="modal-content">
+    <h4>Редагування</h4>
+    <label>Азимут</label><input type="number" id="editAzimuth">
+    <label>Кут</label><input type="number" id="editAngle">
+    <label>Радіус (м)</label><input type="number" id="editRadius">
+    <label>Колір</label><input type="color" id="editColor">
+    <button id="btnApplyEdit">Зберегти</button>
+    <button id="btnCancelEdit" style="background:#eee; color:#333;">Скасувати</button>
+  </div>
+</div>
+
+<script>
+  // --- UTILS ---
+  const $ = (id) => document.getElementById(id);
+
+  // MODERN TAP HANDLER (Pointer events are best for Safari/Chrome)
+  function bindTap(el, fn) {
+    if (!el) return;
+    el.addEventListener('pointerup', (e) => {
+      // Prevents "ghost" clicks and double triggers
+      e.preventDefault();
+      fn(e);
+    });
+  }
+
+  // --- MAP INIT ---
+  const map = L.map('map', { zoomControl: false }).setView([50.4501, 30.5234], 13);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+  const towerIcon = L.icon({
+    iconUrl: 'https://cdn-icons-png.flaticon.com/512/2845/2845975.png',
+    iconSize: [30, 30], iconAnchor: [15, 30]
+  });
+
+  let sectors = [];
+  let editIndex = -1;
+  let checkMarker = null;
+
+  // --- LOGIC ---
+  function destinationPoint(lat, lon, d, bearing) {
+    const R = 6371000, dist = d/R, brng = bearing * Math.PI/180;
+    const p1 = lat * Math.PI/180, l1 = lon * Math.PI/180;
+    const p2 = Math.asin(Math.sin(p1)*Math.cos(dist) + Math.cos(p1)*Math.sin(dist)*Math.cos(brng));
+    const l2 = l1 + Math.atan2(Math.sin(brng)*Math.sin(dist)*Math.cos(p1), Math.cos(dist)-Math.sin(p1)*Math.sin(p2));
+    return [p2*180/Math.PI, l2*180/Math.PI];
+  }
+
+  function createSectorPoints(lat, lon, radius, azimuth, angle) {
+    const pts = [[lat, lon]];
+    const start = azimuth - angle/2, end = azimuth + angle/2;
+    for (let i=0; i<=60; i++) {
+      pts.push(destinationPoint(lat, lon, radius, start + (end-start)*i/60));
+    }
+    pts.push([lat, lon]);
+    return pts;
+  }
+
+  function pointInPolygon(point, vs) {
+    const x = point[1], y = point[0];
+    let inside = false;
+    for (let i = 0, j = vs.length - 1; i < vs.length; j = i++) {
+      const xi = vs[i][1], yi = vs[i][0], xj = vs[j][1], yj = vs[j][0];
+      const intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  // --- UI ACTIONS ---
+  async function geocode(addr) {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(addr)}&limit=1`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!data.length) throw "Адреса не знайдена";
+    return { lat: +data[0].lat, lon: +data[0].lon, name: data[0].display_name };
+  }
+
+  async function addSector() {
+    const addr = $('address').value;
+    if (!addr) return alert("Введіть адресу");
+    
+    $('btnAdd').disabled = true;
+    $('geoStatusText').textContent = "пошук...";
+    
+    try {
+      const g = await geocode(addr);
+      const s = {
+        address: addr, lat: g.lat, lon: g.lon,
+        azimuth: +$('azimuth').value, radius: +$('radius').value,
+        angle: +$('angle').value, color: $('color').value,
+        lac: $('lac').value, sid: $('sid').value, sectorNum: $('sectorNum').value
+      };
+      
+      drawSector(s);
+      sectors.push(s);
+      save(); renderList();
+      if(window.innerWidth <= 980) closeSheet();
+      map.setView([s.lat, s.lon], 15);
+      $('geoStatusText').textContent = "готово";
+    } catch(e) { alert(e); }
+    $('btnAdd').disabled = false;
+  }
+
+  function drawSector(s) {
+    const pts = createSectorPoints(s.lat, s.lon, s.radius, s.azimuth, s.angle);
+    s.polygon = L.polygon(pts, { color: s.color, fillOpacity: 0.4, weight: 2 }).addTo(map);
+    s.marker = L.marker([s.lat, s.lon], { icon: towerIcon }).addTo(map);
+    const popup = `<b>Сектор №${s.sectorNum}</b><br>LAC: ${s.lac}<br>SID: ${s.sid}`;
+    s.polygon.bindPopup(popup);
+    s.marker.bindPopup(popup);
+    s._pts = pts; // кешуємо для перевірки
+  }
+
+  function renderList() {
+    const container = $('list');
+    container.innerHTML = '';
+    sectors.forEach((s, i) => {
+      const div = document.createElement('div');
+      div.style.cssText = "padding:10px; border:1px solid #eee; border-radius:12px; margin-bottom:8px; background:#f9f9f9;";
+      div.innerHTML = `<b>№${s.sectorNum}</b> - ${s.address}<br><small>LAC: ${s.lac} | SID: ${s.sid}</small>`;
+      
+      const btnGo = document.createElement('button');
+      btnGo.textContent = "📍"; btnGo.style.width = "40px";
+      bindTap(btnGo, () => { map.setView([s.lat, s.lon], 16); if(window.innerWidth <= 980) closeSheet(); });
+      
+      const btnDel = document.createElement('button');
+      btnDel.textContent = "🗑️"; btnDel.style.cssText = "width:40px; background:#dc3545; margin-left:5px;";
+      bindTap(btnDel, () => {
+        map.removeLayer(s.polygon); map.removeLayer(s.marker);
+        sectors.splice(i, 1); save(); renderList();
+      });
+
+      div.append(btnGo, btnDel);
+      container.appendChild(div);
+    });
+  }
+
+  async function checkPoint() {
+    const addr = $('checkAddress').value;
+    if(!addr) return;
+    try {
+      const g = await geocode(addr);
+      if(checkMarker) map.removeLayer(checkMarker);
+      checkMarker = L.marker([g.lat, g.lon]).addTo(map).bindPopup("Точка перевірки").openPopup();
+      map.setView([g.lat, g.lon], 16);
+      
+      let found = [];
+      sectors.forEach(s => {
+        if(pointInPolygon([g.lat, g.lon], s._pts)) found.push(s.sectorNum);
+      });
+      
+      $('checkResult').innerHTML = found.length 
+        ? `<div style="color:green">✅ Попадає в сектори: ${found.join(', ')}</div>`
+        : `<div style="color:red">❌ Не попадає в жоден сектор</div>`;
+      
+      if(window.innerWidth <= 980) closeSheet();
+    } catch(e) { alert(e); }
+  }
+
+  function save() { localStorage.setItem('sectors_data', JSON.stringify(sectors.map(s => {
+    const {polygon, marker, _pts, ...rest} = s; return rest;
+  }))); }
+
+  function load() {
+    const data = JSON.parse(localStorage.getItem('sectors_data') || "[]");
+    sectors.forEach(s => { map.removeLayer(s.polygon); map.removeLayer(s.marker); });
+    sectors = data;
+    sectors.forEach(drawSector);
+    renderList();
+  }
+
+  // --- MOBILE UI LOGIC ---
+  function openSheet() { $('sheet').classList.add('open'); $('backdrop').classList.add('open'); }
+  function closeSheet() { $('sheet').classList.remove('open'); $('backdrop').classList.remove('open'); }
+
+  function mountMobile() {
+    if (window.innerWidth <= 980) {
+      $('pane-add').appendChild($('controls'));
+      $('pane-check').appendChild($('analytics'));
+      $('pane-list').appendChild($('sectorList'));
+    } else {
+      $('ui').appendChild($('controls'));
+      $('ui').appendChild($('analytics'));
+      $('ui').appendChild($('sectorList'));
+    }
+  }
+
+  // --- INITIALIZE ---
+  bindTap($('btnOpen'), openSheet);
+  bindTap($('backdrop'), closeSheet);
+  bindTap($('btnAdd'), addSector);
+  bindTap($('btnCheckAddress'), checkPoint);
+  bindTap($('btnLoad'), load);
+  bindTap($('btnClear'), () => { if(confirm("Очистити все?")) { localStorage.clear(); location.reload(); }});
+
+  document.querySelectorAll('.tab').forEach(t => {
+    bindTap(t, () => {
+      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      t.classList.add('active');
+      const target = t.dataset.tab;
+      document.querySelectorAll('.pane').forEach(p => p.classList.add('hidden'));
+      $(`pane-${target}`).classList.remove('hidden');
+    });
+  });
+
+  window.addEventListener('resize', mountMobile);
+  mountMobile();
+  load();
+
+</script>
+</body>
+</html>
